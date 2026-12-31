@@ -24,6 +24,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     container: ${{ github.event.inputs.image || 'debian:bookworm' }}
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 240
     steps:
       - name: Install Debian armel cross toolchain + build tools
