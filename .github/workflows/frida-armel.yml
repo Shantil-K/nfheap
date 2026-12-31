@@ -60,7 +60,7 @@ jobs:
           for t in gcc g++ cpp; do
             sudo tee /usr/local/bin/arm-linux-gnueabi-$t >/dev/null <<EOF
           #!/bin/sh
-          exec /usr/bin/arm-linux-gnueabi-$t --sysroot=$SYSROOT -I$SYSROOT/usr/include/arm-linux-gnueabi -L$SYSROOT/usr/lib/arm-linux-gnueabi -L$SYSROOT/lib/arm-linux-gnueabi "\$@"
+          exec /usr/bin/arm-linux-gnueabi-$t --sysroot=$SYSROOT -I$SYSROOT/usr/include/arm-linux-gnueabi -L$SYSROOT/usr/lib/arm-linux-gnueabi -L$SYSROOT/lib/arm-linux-gnueabi "\$@" -marm
           EOF
             sudo chmod +x /usr/local/bin/arm-linux-gnueabi-$t
           done
