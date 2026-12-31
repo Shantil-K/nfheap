@@ -44,8 +44,12 @@ jobs:
           sudo debootstrap --arch=armel --foreign --variant=minbase \
             --include=libc6-dev,libssl-dev,zlib1g-dev,liblzma-dev,libffi-dev \
             "${{ github.event.inputs.suite }}" "$SYSROOT" http://deb.debian.org/debian
-          # we only need headers/libs, not a configured system; relativize the
-          # dev symlinks so the cross linker resolves libfoo.so inside the sysroot
+          # --foreign only unpacks the base set; extract ALL downloaded .debs
+          # (incl. the dev libs) so headers/libs are present, without running
+          # any target binaries (no qemu second stage needed).
+          echo "cached debs: $(find "$SYSROOT/var/cache/apt/archives" -name '*.deb' | wc -l)"
+          for d in $(find "$SYSROOT/var/cache/apt/archives" -name '*.deb'); do sudo dpkg-deb -x "$d" "$SYSROOT"; done
+          # relativize dev symlinks so the cross linker resolves libfoo.so inside the sysroot
           sudo symlinks -cr "$SYSROOT" >/dev/null 2>&1 || true
           echo "sysroot openssl header:"; ls -l "$SYSROOT"/usr/include/openssl/opensslconf*.h 2>/dev/null || \
             find "$SYSROOT" -name 'opensslconf*.h' 2>/dev/null | head
@@ -56,7 +60,7 @@ jobs:
           for t in gcc g++ cpp; do
             sudo tee /usr/local/bin/arm-linux-gnueabi-$t >/dev/null <<EOF
           #!/bin/sh
-          exec /usr/bin/arm-linux-gnueabi-$t --sysroot=$SYSROOT "\$@"
+          exec /usr/bin/arm-linux-gnueabi-$t --sysroot=$SYSROOT -I$SYSROOT/usr/include/arm-linux-gnueabi -L$SYSROOT/usr/lib/arm-linux-gnueabi -L$SYSROOT/lib/arm-linux-gnueabi "\$@"
           EOF
             sudo chmod +x /usr/local/bin/arm-linux-gnueabi-$t
           done
