@@ -1,12 +1,11 @@
 name: Build frida-server (soft-float ARM)
 
-# LG webOS TV userspace is armel / soft-float EABI (loader /lib/ld-linux.so.3).
-# Official frida ships only armhf/arm64, which won't run there. We cross-build a
-# soft-float frida-server from source. The prebuilt SDK for linux-arm is 404, so
-# frida builds the host SDK deps from source (--without-prebuilds=sdk:host) --
-# but Ubuntu has no armel port and the bare cross-gcc leaks host x86 headers, so
-# we debootstrap a real Debian armel sysroot and force every compile through it
-# via --sysroot wrappers + pkg-config pointed at the sysroot.
+# LG webOS TV userspace is armel / soft-float EABI (loader /lib/ld-linux.so.3),
+# glibc 2.35. Official frida ships only armhf/arm64. We cross-build a soft-float
+# frida-server from source inside a Debian container using Debian's own
+# crossbuild-essential-armel, so the cross toolchain's headers and libc are the
+# SAME glibc (no __isoc23 / _dl_hwcap mismatch). frida builds its SDK
+# (glib/openssl/pcre2/libffi/...) from its own subprojects.
 
 on:
   workflow_dispatch:
@@ -14,66 +13,51 @@ on:
       ref:
         description: "frida git tag/branch to build"
         default: "17.32.3"
-      suite:
-        description: "Debian suite for the armel sysroot"
-        default: "bookworm"
+      image:
+        description: "Debian container (glibc must be <= the TV's 2.35+1)"
+        default: "debian:bookworm"
 
 permissions:
   contents: write
 
-env:
-  SYSROOT: /opt/armel-sysroot
-
 jobs:
   build:
     runs-on: ubuntu-latest
+    container: ${{ github.event.inputs.image || 'debian:bookworm' }}
     timeout-minutes: 240
     steps:
-      - name: Install host tools + armel cross toolchain
+      - name: Install Debian armel cross toolchain + build tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential ninja-build pkg-config git curl file xz-utils ca-certificates \
-            python3 python3-pip flex bison gperf gettext autopoint \
-            autoconf automake libtool symlinks debootstrap \
-            gcc-arm-linux-gnueabi g++-arm-linux-gnueabi binutils-arm-linux-gnueabi
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            crossbuild-essential-armel \
+            build-essential ninja-build pkg-config git curl ca-certificates file xz-utils \
+            python3 python3-pip flex bison gperf gettext autopoint
           arm-linux-gnueabi-gcc --version | head -1
+          echo "glibc of toolchain target:"; arm-linux-gnueabi-gcc -print-file-name=libc.so >/dev/null 2>&1 || true
 
-      - name: Build Debian armel sysroot (headers + libs only)
+      - name: Install -marm compiler wrappers
         run: |
-          # clean libc-only sysroot: just enough for a non-leaking cross-compile.
-          # frida builds glib/openssl/pcre2/libffi/etc. from its own subprojects.
-          sudo debootstrap --arch=armel --foreign --variant=minbase \
-            --include=libc6-dev \
-            "${{ github.event.inputs.suite }}" "$SYSROOT" http://deb.debian.org/debian
-          # --foreign only unpacks the base set; extract ALL downloaded .debs
-          # (incl. the dev libs) so headers/libs are present, without running
-          # any target binaries (no qemu second stage needed).
-          echo "cached debs: $(find "$SYSROOT/var/cache/apt/archives" -name '*.deb' | wc -l)"
-          for d in $(find "$SYSROOT/var/cache/apt/archives" -name '*.deb'); do sudo dpkg-deb -x "$d" "$SYSROOT"; done
-          # relativize dev symlinks so the cross linker resolves libfoo.so inside the sysroot
-          sudo symlinks -cr "$SYSROOT" >/dev/null 2>&1 || true
-          echo "sysroot libc:"; ls -l "$SYSROOT"/usr/include/stdio.h "$SYSROOT"/lib/arm-linux-gnueabi/libc.so.6 2>/dev/null
-
-      - name: Install --sysroot compiler wrappers
-        run: |
+          # frida builds arch 'arm' as armv5t -mthumb, but GLib embeds Valgrind's
+          # ARM-mode client-request magic; force ARM mode so it assembles.
           for t in gcc g++ cpp; do
-            sudo tee /usr/local/bin/arm-linux-gnueabi-$t >/dev/null <<EOF
+            tee /usr/local/bin/arm-linux-gnueabi-$t >/dev/null <<EOF
           #!/bin/sh
-          exec /usr/bin/arm-linux-gnueabi-$t --sysroot=$SYSROOT -I$SYSROOT/usr/include/arm-linux-gnueabi -L$SYSROOT/usr/lib/arm-linux-gnueabi -L$SYSROOT/lib/arm-linux-gnueabi "\$@" -marm
+          exec /usr/bin/arm-linux-gnueabi-$t "\$@" -marm
           EOF
-            sudo chmod +x /usr/local/bin/arm-linux-gnueabi-$t
+            chmod +x /usr/local/bin/arm-linux-gnueabi-$t
           done
           hash -r
           echo 'int main(void){return 0;}' | arm-linux-gnueabi-gcc -x c - -o /tmp/t.out && file /tmp/t.out
 
       - name: Check out frida ${{ github.event.inputs.ref }}
         run: |
+          git config --global --add safe.directory '*'
           git clone --recurse-submodules --shallow-submodules --depth 1 \
             --branch "${{ github.event.inputs.ref }}" \
             https://github.com/frida/frida frida
 
-      - name: Configure (host=arm-linux-gnueabi, sysroot-isolated)
+      - name: Configure
         working-directory: frida
         run: |
           ./configure --host=arm-linux-gnueabi --without-prebuilds=sdk:host \
@@ -85,13 +69,11 @@ jobs:
           set -o pipefail
           MESON="python3 releng/meson/meson.py"
           if ! $MESON compile -C build frida-server 2>&1 | tee /tmp/compile.log; then
-            echo "named target failed; resolving by output path"
             T=$(ninja -C build -t targets all | grep -oE '[^ ]*server/frida-server' | head -1)
-            echo "target=$T"
-            ninja -C build "$T"
+            echo "target=$T"; ninja -C build "$T"
           fi
 
-      - name: Collect + strip artifacts
+      - name: Collect, strip, and check glibc requirement
         working-directory: frida
         run: |
           mkdir -p ../out
@@ -99,6 +81,11 @@ jobs:
           echo "server: $BIN"; file "$BIN"
           arm-linux-gnueabi-strip -o ../out/frida-server-armel "$BIN"
           file ../out/frida-server-armel
+          echo "=== required GLIBC symbol versions (TV has up to 2.35) ==="
+          arm-linux-gnueabi-readelf -V ../out/frida-server-armel 2>/dev/null \
+            | grep -oE 'GLIBC_2\.[0-9]+' | sort -V | uniq | tee ../out/glibc-needed.txt
+          MAX=$(sort -V ../out/glibc-needed.txt | tail -1)
+          echo "max required: $MAX"
           GAD=$(find build -type f -name 'frida-gadget*.so' | head -1 || true)
           if [ -n "$GAD" ]; then arm-linux-gnueabi-strip -o ../out/frida-gadget-armel.so "$GAD" || cp "$GAD" ../out/frida-gadget-armel.so; fi
           ls -la ../out
@@ -116,7 +103,8 @@ jobs:
           name: frida-server soft-float ARM
           files: out/*
           body: |
-            Soft-float (armel) frida-server for LG webOS / armel TVs, built from
-            frida ${{ github.event.inputs.ref }} against a Debian armel sysroot.
-            Push to the TV, `chmod +x`, run as root, then attach from a host with
-            matching frida-tools.
+            Soft-float (armel) frida-server for LG webOS / armel TVs (glibc 2.35),
+            built from frida ${{ github.event.inputs.ref }} with Debian
+            crossbuild-essential-armel. See glibc-needed.txt for required symbol
+            versions. Push to the TV, `chmod +x`, run as root, attach from a host
+            with matching frida-tools.
