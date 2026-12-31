@@ -1,0 +1,83 @@
+name: Build frida-server (soft-float ARM)
+
+# LG webOS TV userspace is armel / soft-float EABI (loader /lib/ld-linux.so.3).
+# Official frida ships only armhf/arm64, which won't run there. This builds a
+# soft-float frida-server from source (prebuilt SDK for linux-arm is 404, so we
+# build the host SDK deps from source via --without-prebuilds=sdk:host).
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "frida git tag/branch to build"
+        default: "17.32.3"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Install build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ninja-build pkg-config git curl file xz-utils \
+            python3 python3-pip flex bison gperf gettext autopoint \
+            autoconf automake libtool \
+            gcc-arm-linux-gnueabi g++-arm-linux-gnueabi binutils-arm-linux-gnueabi
+          arm-linux-gnueabi-gcc --version | head -1
+
+      - name: Check out frida ${{ github.event.inputs.ref }}
+        run: |
+          git clone --recurse-submodules --shallow-submodules --depth 1 \
+            --branch "${{ github.event.inputs.ref }}" \
+            https://github.com/frida/frida frida
+
+      - name: Configure (host=arm-linux-gnueabi, build SDK from source)
+        working-directory: frida
+        run: |
+          ./configure --host=arm-linux-gnueabi --without-prebuilds=sdk:host
+
+      - name: Build frida-server
+        working-directory: frida
+        run: |
+          set -o pipefail
+          MESON="python3 releng/meson/meson.py"
+          if ! $MESON compile -C build frida-server 2>&1 | tee /tmp/compile.log; then
+            echo "named target failed; resolving by output path"
+            T=$(ninja -C build -t targets all | grep -oE '[^ ]*server/frida-server' | head -1)
+            echo "target=$T"
+            ninja -C build "$T"
+          fi
+
+      - name: Collect + strip artifacts
+        working-directory: frida
+        run: |
+          mkdir -p ../out
+          BIN=$(find build -type f -name frida-server | head -1)
+          echo "server: $BIN"; file "$BIN"
+          arm-linux-gnueabi-strip -o ../out/frida-server-armel "$BIN"
+          file ../out/frida-server-armel
+          GAD=$(find build -type f -name 'frida-gadget*.so' | head -1 || true)
+          if [ -n "$GAD" ]; then arm-linux-gnueabi-strip -o ../out/frida-gadget-armel.so "$GAD" || cp "$GAD" ../out/frida-gadget-armel.so; fi
+          ls -la ../out
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frida-server-armel
+          path: out/*
+
+      - name: Publish to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: frida-armel
+          name: frida-server soft-float ARM
+          files: out/*
+          body: |
+            Soft-float (armel) frida-server for LG webOS / armel TVs, built from
+            frida ${{ github.event.inputs.ref }}. Push to the TV, `chmod +x`, run
+            as root, then attach from a host with matching frida-tools.
