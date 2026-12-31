@@ -62,12 +62,30 @@ product.
 ## frida on these TVs
 
 LG webOS TV userspace is **armel (soft-float EABI)** — loader `/lib/ld-linux.so.3`,
-ELF soft-float flags. Official frida ships only `armhf`/`arm64`/`musl` servers,
-which **will not run** here. This repo's GitHub Actions workflow
+glibc 2.35. Official frida ships only `armhf`/`arm64`/`musl` servers, which **will
+not run** here. This repo's GitHub Actions workflow
 (`.github/workflows/frida-armel.yml`) cross-compiles a **soft-float
-`frida-server`** from source (`./configure --host=arm-linux-gnueabi
---without-prebuilds=sdk:host`) and publishes it as a build artifact / release, so
-you can hook the hydrator directly when `/proc/mem` isn't ergonomic enough.
+`frida-server`** from source and publishes it.
+
+**Prebuilt binary:** [`frida-server-armel` (release `frida-armel`)](../../releases/tag/frida-armel)
+— frida 17.32.3, soft-float, needs glibc ≤2.34. Verified running on an LG C2
+(webOS 22, glibc 2.35): `--version` → `17.32.3`. Usage:
+
+```sh
+# on the TV (as root)
+chmod +x frida-server-armel
+./frida-server-armel -l 0.0.0.0:27042 &
+# from a host with matching frida-tools (pip install frida==17.32.3 frida-tools)
+frida-ps -H <tv-ip>:27042
+```
+
+Build notes (for rebuilding): must run in a **Debian container** with
+`crossbuild-essential-armel` (not Ubuntu's cross toolchain — its newer glibc
+headers vs an older sysroot cause `__isoc23_*`/`_dl_hwcap` link errors), and the
+`arm-linux-gnueabi-*` compilers are wrapped to force **`-marm`** (GLib's embedded
+Valgrind client-request magic is ARM-mode and won't assemble under frida's default
+`-mthumb`). Use this to hook the hydrator directly when `/proc/mem` isn't ergonomic
+enough.
 
 ## Scope
 
