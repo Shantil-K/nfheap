@@ -39,7 +39,8 @@ jobs:
       - name: Configure (host=arm-linux-gnueabi, build SDK from source)
         working-directory: frida
         run: |
-          ./configure --host=arm-linux-gnueabi --without-prebuilds=sdk:host
+          ./configure --host=arm-linux-gnueabi --without-prebuilds=sdk:host \
+            -Dlibunwind:minidebuginfo=disabled -Dlibunwind:zlibdebuginfo=disabled
 
       - name: Build frida-server
         working-directory: frida
