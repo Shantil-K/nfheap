@@ -41,8 +41,10 @@ jobs:
 
       - name: Build Debian armel sysroot (headers + libs only)
         run: |
+          # clean libc-only sysroot: just enough for a non-leaking cross-compile.
+          # frida builds glib/openssl/pcre2/libffi/etc. from its own subprojects.
           sudo debootstrap --arch=armel --foreign --variant=minbase \
-            --include=libc6-dev,libssl-dev,zlib1g-dev,liblzma-dev,libffi-dev \
+            --include=libc6-dev \
             "${{ github.event.inputs.suite }}" "$SYSROOT" http://deb.debian.org/debian
           # --foreign only unpacks the base set; extract ALL downloaded .debs
           # (incl. the dev libs) so headers/libs are present, without running
@@ -51,9 +53,7 @@ jobs:
           for d in $(find "$SYSROOT/var/cache/apt/archives" -name '*.deb'); do sudo dpkg-deb -x "$d" "$SYSROOT"; done
           # relativize dev symlinks so the cross linker resolves libfoo.so inside the sysroot
           sudo symlinks -cr "$SYSROOT" >/dev/null 2>&1 || true
-          echo "sysroot openssl header:"; ls -l "$SYSROOT"/usr/include/openssl/opensslconf*.h 2>/dev/null || \
-            find "$SYSROOT" -name 'opensslconf*.h' 2>/dev/null | head
-          echo "sysroot libssl:"; find "$SYSROOT" -name 'libssl.so*' 2>/dev/null | head
+          echo "sysroot libc:"; ls -l "$SYSROOT"/usr/include/stdio.h "$SYSROOT"/lib/arm-linux-gnueabi/libc.so.6 2>/dev/null
 
       - name: Install --sysroot compiler wrappers
         run: |
@@ -65,8 +65,7 @@ jobs:
             sudo chmod +x /usr/local/bin/arm-linux-gnueabi-$t
           done
           hash -r
-          echo 'test header visibility (should be sysroot, not /usr/include):'
-          echo '#include <openssl/opensslconf.h>' | arm-linux-gnueabi-gcc -E - >/dev/null && echo "opensslconf.h OK via sysroot"
+          echo 'int main(void){return 0;}' | arm-linux-gnueabi-gcc -x c - -o /tmp/t.out && file /tmp/t.out
 
       - name: Check out frida ${{ github.event.inputs.ref }}
         run: |
@@ -76,18 +75,12 @@ jobs:
 
       - name: Configure (host=arm-linux-gnueabi, sysroot-isolated)
         working-directory: frida
-        env:
-          PKG_CONFIG_SYSROOT_DIR: ${{ env.SYSROOT }}
-          PKG_CONFIG_LIBDIR: ${{ env.SYSROOT }}/usr/lib/arm-linux-gnueabi/pkgconfig:${{ env.SYSROOT }}/usr/lib/pkgconfig:${{ env.SYSROOT }}/usr/share/pkgconfig
         run: |
           ./configure --host=arm-linux-gnueabi --without-prebuilds=sdk:host \
             -- -Dlibunwind:minidebuginfo=disabled -Dlibunwind:zlibdebuginfo=disabled
 
       - name: Build frida-server
         working-directory: frida
-        env:
-          PKG_CONFIG_SYSROOT_DIR: ${{ env.SYSROOT }}
-          PKG_CONFIG_LIBDIR: ${{ env.SYSROOT }}/usr/lib/arm-linux-gnueabi/pkgconfig:${{ env.SYSROOT }}/usr/lib/pkgconfig:${{ env.SYSROOT }}/usr/share/pkgconfig
         run: |
           set -o pipefail
           MESON="python3 releng/meson/meson.py"
